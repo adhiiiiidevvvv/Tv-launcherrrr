@@ -1,0 +1,162 @@
+name: Build TV Home APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create Android project
+        run: |
+          mkdir -p proj/app/src/main/java/com/tvhome/launcher proj/app/src/main/res/drawable proj/app/src/main/assets
+          cp index.html proj/app/src/main/assets/index.html
+          cd proj
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'TVHome'
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.tvhome.launcher'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.tvhome.launcher'
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/res/drawable/banner.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient android:startColor="#3a1d6e" android:endColor="#0b3b5c" android:angle="45"/>
+          </shape>
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:name="android.software.leanback" android:required="false"/>
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+              <application android:label="TV Home" android:icon="@drawable/banner" android:banner="@drawable/banner" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                  <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:banner="@drawable/banner" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.HOME"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/tvhome/launcher/MainActivity.java <<'EOF'
+          package com.tvhome.launcher;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.KeyEvent;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+              WebView w;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  w = new WebView(this);
+                  setContentView(w);
+                  w.setBackgroundColor(0xFF05060A);
+                  WebSettings s = w.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  w.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          return go(r.getUrl().toString());
+                      }
+                  });
+                  w.loadUrl("file:///android_asset/index.html");
+                  w.requestFocus();
+              }
+
+              boolean go(String u) {
+                  if (u.startsWith("file:")) return false;
+                  try {
+                      if (u.startsWith("intent:")) {
+                          startActivity(Intent.parseUri(u, Intent.URI_INTENT_SCHEME));
+                          return true;
+                      }
+                      String p = pk(u);
+                      if (p != null) {
+                          Intent i = getPackageManager().getLeanbackLaunchIntentForPackage(p);
+                          if (i == null) i = getPackageManager().getLaunchIntentForPackage(p);
+                          if (i != null) {
+                              startActivity(i);
+                              return true;
+                          }
+                      }
+                      startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u)));
+                  } catch (Exception e) {
+                  }
+                  return true;
+              }
+
+              String pk(String u) {
+                  if (u.contains("music.youtube.com")) return "com.google.android.youtube.tvmusic";
+                  if (u.contains("youtube.com")) return "com.google.android.youtube.tv";
+                  if (u.contains("netflix.com")) return "com.netflix.ninja";
+                  if (u.contains("primevideo.com")) return "com.amazon.amazonvideo.livingroom";
+                  if (u.contains("play.google.com")) return "com.android.vending";
+                  if (u.contains("spotify.com")) return "com.spotify.tv.android";
+                  if (u.contains("twitch.tv")) return "tv.twitch.android.app";
+                  return null;
+              }
+
+              @Override
+              public boolean onKeyDown(int k, KeyEvent e) {
+                  if (k == KeyEvent.KEYCODE_BACK) {
+                      w.evaluateJavascript("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))", null);
+                      return true;
+                  }
+                  return super.onKeyDown(k, e);
+              }
+          }
+          EOF
+      - name: Build APK
+        working-directory: proj
+        run: gradle assembleDebug --no-daemon
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: TV Home v${{ github.run_number }}
+          make_latest: true
+          files: proj/app/build/outputs/apk/debug/app-debug.apk
+          
